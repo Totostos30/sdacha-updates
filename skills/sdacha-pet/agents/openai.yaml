@@ -1,0 +1,4 @@
+interface:
+  display_name: "Питомец для Сдачи"
+  short_description: "Создание питомца с позами и репликами в формате .sdpack"
+  default_prompt: "Используй $sdacha-pet для создания готового питомца из моих референсов."
