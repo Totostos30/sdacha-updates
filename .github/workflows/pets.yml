@@ -29,8 +29,8 @@ jobs:
           set -euo pipefail
           curl --retry 2 -fsS --max-time 25 'https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev/v1/catalog/releases' -o "$RUNNER_TEMP/desired.json"
           curl --retry 2 -fsS --max-time 25 'https://raw.githubusercontent.com/Totostos30/sdacha-updates/main/catalog/v1/index.json' -o "$RUNNER_TEMP/current.json"
-          jq -cS '.items | sort_by(.id)' "$RUNNER_TEMP/desired.json" > "$RUNNER_TEMP/want"
-          jq -cS '[.items[] | {id,revision,name,sha256,size:.bytes}] | sort_by(.id)' "$RUNNER_TEMP/current.json" > "$RUNNER_TEMP/have"
+          jq -cS '[.items[] | {id,revision,name,sha256,size,language:(.language // "und")}] | sort_by(.id)' "$RUNNER_TEMP/desired.json" > "$RUNNER_TEMP/want"
+          jq -cS '[.items[] | {id,revision,name,sha256,size:.bytes,language:([.tags[] | select(startswith("lang:")) | ltrimstr("lang:")][0] // "und")}] | sort_by(.id)' "$RUNNER_TEMP/current.json" > "$RUNNER_TEMP/have"
           if cmp -s "$RUNNER_TEMP/want" "$RUNNER_TEMP/have"; then echo 'same=yes' >> "$GITHUB_OUTPUT"; fi
       - if: steps.compare.outputs.same != 'yes'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803

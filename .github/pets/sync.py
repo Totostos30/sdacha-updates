@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -73,7 +73,13 @@ MAX_AUTHOR = 64
 MAX_DESCRIPTION = 500
 MAX_TAGS = 8
 MAX_TAG = 24
+MAX_LANGUAGE = 19
 MAX_SAFE_INTEGER = 2**53 - 1
+
+LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$")
+UNKNOWN_LANGUAGE = "und"
+LANG_TAG_PREFIX = "lang:"
+LEGACY_LANGUAGE_TAGS = {"ru": "Русский", "en": "English"}
 
 NEW_AUTHOR = "Сообщество"
 NEW_DESCRIPTION = ""
@@ -103,6 +109,7 @@ JS_WHITESPACE = (
 
 SNAPSHOT_KEYS = ("version", "items")
 SNAPSHOT_ITEM_KEYS = ("id", "revision", "name", "sha256", "size")
+SNAPSHOT_ITEM_ALLOWED_KEYS = SNAPSHOT_ITEM_KEYS + ("language",)
 INDEX_KEYS = ("version", "items")
 INDEX_ITEM_KEYS = (
     "id",
@@ -336,6 +343,19 @@ def catalog_string(value: Any, maximum: int, allow_empty: bool, label: str) -> s
         fail(f"{label}: недопустимая строка.")
     if not allow_empty and len(value) == 0:
         fail(f"{label}: пустое значение.")
+    return value
+
+
+def validate_language(value: Any, label: str) -> str:
+    """Строгая проверка кода языка фраз (формат BCP 47-подобного тега)."""
+    if not isinstance(value, str):
+        fail(f"{label}: ожидается строка.")
+    if len(value) == 0 or len(value) > MAX_LANGUAGE:
+        fail(f"{label}: недопустимая длина кода языка.")
+    if not LANGUAGE_RE.fullmatch(value):
+        fail(f"{label}: некорректный код языка.")
+    if value == UNKNOWN_LANGUAGE:
+        fail(f"{label}: неизвестный язык должен отсутствовать.")
     return value
 
 
@@ -627,6 +647,7 @@ class SnapshotItem:
     name: str
     sha256: str
     size: int
+    language: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -645,7 +666,12 @@ def parse_snapshot_value(value: Any) -> Snapshot:
     items: List[SnapshotItem] = []
     for index, entry in enumerate(raw_items):
         label = f"Снимок каталога: items[{index}]"
-        record = exact_keys(entry, SNAPSHOT_ITEM_KEYS, label)
+        record = allowed_keys(
+            entry,
+            SNAPSHOT_ITEM_ALLOWED_KEYS,
+            SNAPSHOT_ITEM_KEYS,
+            label,
+        )
         item_id = record["id"]
         if not isinstance(item_id, str) or not ID_RE.fullmatch(item_id):
             fail(f"{label}: некорректный id.")
@@ -656,7 +682,12 @@ def parse_snapshot_value(value: Any) -> Snapshot:
         name = catalog_string(record["name"], MAX_NAME, False, f"{label}.name")
         digest = normalize_sha256(record["sha256"], f"{label}.sha256")
         size = positive_integer(record["size"], PACK_MAX_BYTES, f"{label}.size")
-        items.append(SnapshotItem(item_id, revision, name, digest, size))
+        language = (
+            validate_language(record["language"], f"{label}.language")
+            if "language" in record
+            else None
+        )
+        items.append(SnapshotItem(item_id, revision, name, digest, size, language))
     items.sort(key=lambda item: item.id)
     return Snapshot(tuple(items))
 
@@ -1502,6 +1533,50 @@ class PlannedItem:
     old: Optional[CatalogItem] = None
 
 
+def is_language_tag(tag: str) -> bool:
+    """Распознаёт управляемые теги языка, включая исторические названия."""
+    return tag.startswith(LANG_TAG_PREFIX) or tag in LEGACY_LANGUAGE_TAGS.values()
+
+
+def language_tags_for(code: str) -> Tuple[str, ...]:
+    """Теги языка: ровно один lang:<code> и исторический тег для ru/en."""
+    tags = [f"{LANG_TAG_PREFIX}{code}"]
+    legacy = LEGACY_LANGUAGE_TAGS.get(code)
+    if legacy is not None:
+        tags.append(legacy)
+    return tuple(tags)
+
+
+def apply_language_tags(
+    existing_tags: Sequence[str],
+    language: Optional[str],
+    action: str,
+) -> Tuple[str, ...]:
+    """Пересчитывает теги позиции с учётом языка из снимка Worker.
+
+    При известном языке предыдущие lang:* и исторические названия языка
+    заменяются; ручные теги сохраняются. Языковые теги имеют приоритет при
+    переполнении лимита: отбрасываются самые последние ручные теги.
+    Без language у неизменённой позиции (reuse) теги не трогаются; у новой
+    ревизии/новой позиции прежние языковые теги очищаются.
+    """
+    old_tags = tuple(existing_tags)
+    if language is not None:
+        manual = [tag for tag in old_tags if not is_language_tag(tag)]
+        merged = [*language_tags_for(language), *manual]
+        return tuple(merged[:MAX_TAGS])
+    if action == "reuse":
+        return old_tags
+    return tuple(tag for tag in old_tags if not is_language_tag(tag))
+
+
+def reuse_record(old: CatalogItem, language: Optional[str]) -> CatalogItem:
+    tags = apply_language_tags(old.tags, language, "reuse")
+    if tags == old.tags:
+        return old
+    return replace(old, tags=tags)
+
+
 def build_plan(existing: ExistingCatalog, snapshot: Snapshot) -> List[PlannedItem]:
     planned: List[PlannedItem] = []
     for item in snapshot.items:
@@ -1532,7 +1607,7 @@ def _records_for_reuse(plans: Sequence[PlannedItem]) -> List[CatalogItem]:
         old = plan.old
         if old is None:
             fail("Внутренняя ошибка планирования.")
-        records.append(old)
+        records.append(reuse_record(old, plan.snapshot.language))
     return records
 
 
@@ -1774,7 +1849,7 @@ def sync_catalog(
                     None,
                     existing=existing,
                 )
-                records.append(old)
+                records.append(reuse_record(old, item.language))
                 continue
 
             pack_bytes = client.fetch_pack(item)
@@ -1791,11 +1866,11 @@ def sync_catalog(
             if plan.action == "update" and plan.old is not None:
                 author = plan.old.author
                 description = plan.old.description
-                tags = plan.old.tags
+                tags = apply_language_tags(plan.old.tags, item.language, "update")
             else:
                 author = NEW_AUTHOR
                 description = NEW_DESCRIPTION
-                tags = NEW_TAGS
+                tags = apply_language_tags(NEW_TAGS, item.language, "new")
             record = CatalogItem(
                 id=item.id,
                 revision=item.revision,
