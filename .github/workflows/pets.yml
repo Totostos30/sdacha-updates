@@ -1,0 +1,62 @@
+name: Publish approved pets
+'on':
+  workflow_dispatch:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pets.yml'
+      - '.github/pets/sync.py'
+
+concurrency:
+  group: sdacha-pet-catalog
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.repository == 'Totostos30/sdacha-updates' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Compare release lists before downloading archives
+        id: compare
+        if: github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          curl --retry 2 -fsS --max-time 25 'https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev/v1/catalog/releases' -o "$RUNNER_TEMP/desired.json"
+          curl --retry 2 -fsS --max-time 25 'https://raw.githubusercontent.com/Totostos30/sdacha-updates/main/catalog/v1/index.json' -o "$RUNNER_TEMP/current.json"
+          jq -cS '.items | sort_by(.id)' "$RUNNER_TEMP/desired.json" > "$RUNNER_TEMP/want"
+          jq -cS '[.items[] | {id,revision,name,sha256,size:.bytes}] | sort_by(.id)' "$RUNNER_TEMP/current.json" > "$RUNNER_TEMP/have"
+          if cmp -s "$RUNNER_TEMP/want" "$RUNNER_TEMP/have"; then echo 'same=yes' >> "$GITHUB_OUTPUT"; fi
+      - if: steps.compare.outputs.same != 'yes'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            .github/pets
+            catalog/v1
+      - name: Verify the approved snapshot and prepare covers
+        if: steps.compare.outputs.same != 'yes'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pets"
+          "$RUNNER_TEMP/pets/bin/pip" install --only-binary=:all: Pillow==13.0.0
+          "$RUNNER_TEMP/pets/bin/python" -I .github/pets/sync.py --origin https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev --catalog catalog/v1
+      - name: Publish one catalog revision
+        if: steps.compare.outputs.same != 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -A -- catalog/v1
+          if git diff --cached --quiet; then exit 0; fi
+          if git diff --cached --name-only | grep -Ev '^catalog/v1/(index\.json|[a-z][a-z0-9-]{0,47}/[1-9][0-9]*/(pet\.sdpack|preview\.png))$'; then exit 1; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Sync approved pets' -- catalog/v1
+          gh auth setup-git
+          git push origin HEAD:main
