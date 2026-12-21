@@ -2,7 +2,7 @@ name: Publish approved pets
 'on':
   workflow_dispatch:
   schedule:
-    - cron: '3-58/5 * * * *'
+    - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
   push:
     branches: [main]
     paths:
@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Compare release lists before downloading archives
         id: compare
-        if: github.event_name == 'schedule'
+        if: github.event_name != 'workflow_dispatch'
         run: |
           set -euo pipefail
           curl --retry 2 -fsS --max-time 25 'https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev/v1/catalog/releases' -o "$RUNNER_TEMP/desired.json"
