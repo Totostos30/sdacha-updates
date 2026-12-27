@@ -45,7 +45,15 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/pets"
           "$RUNNER_TEMP/pets/bin/pip" install --only-binary=:all: Pillow==13.0.0
-          "$RUNNER_TEMP/pets/bin/python" -I .github/pets/sync.py --origin https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev --catalog catalog/v1
+          # A new approval can invalidate the snapshot while covers are built.
+          # Start from a fresh snapshot each time. Never publish a failed build.
+          for delay in 0 2 5; do
+            sleep "$delay"
+            if "$RUNNER_TEMP/pets/bin/python" -I .github/pets/sync.py --origin https://sdacha-pets-f78085aabe.anti-openedu-bot.workers.dev --catalog catalog/v1; then
+              exit 0
+            fi
+          done
+          exit 1
       - name: Publish one catalog revision
         if: steps.compare.outputs.same != 'yes'
         env:
