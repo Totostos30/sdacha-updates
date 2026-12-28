@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="214" height="40" viewBox="0 0 214 40" role="img" aria-label="Поддержать автора">
+  <rect width="214" height="40" rx="20" fill="#075f57"/>
+  <path fill="#ffcfac" d="M25 29 16.7 21C10 14 20 8 25 15 30 8 40 14 33.3 21Z"/>
+  <text x="44" y="25.5" font-family="Arial, sans-serif" font-size="15" font-weight="bold" fill="#fff">Поддержать автора</text>
+</svg>
